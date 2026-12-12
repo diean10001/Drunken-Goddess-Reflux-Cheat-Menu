@@ -14,6 +14,7 @@ The menu auto-detects the game language (English / Chinese) and includes a one-c
 - **Instant Drunk Opponent**:
   - **Normal Win**: Sets Fam just above her max limit (and clamps her drink so she won't accidentally spill into Overkill) — cheer to win normally.
   - **Overkill**: Pushes Fam far past the Overkill margin — cheer to trigger Overkill.
+- **Add Coins**: Independent **`+100`**, **`+500`**, **`+1000`** buttons (works both during matches and in bar exploration mode).
 - **Card Spawner**: Browse and spawn any trick card or special card (Devil Liver / Wasted) directly into your hand.
 
 ## Download & Installation
