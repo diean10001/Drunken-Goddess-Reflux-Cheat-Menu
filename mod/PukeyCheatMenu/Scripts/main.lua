@@ -215,7 +215,14 @@ local function getCardLabel(ci)
     local da = StaticFindObject(ci.path)
     if da and da:IsValid() then
         local s = safe(function() return da.ItemName:ToString() end)
-        if s and s ~= "" then return s end
+        if s and s ~= "" then
+            local hasNonAscii = (s:find("[\128-\255]") ~= nil)
+            if STATE.lang == "en" and not hasNonAscii then
+                return s
+            elseif STATE.lang == "zh" and hasNonAscii then
+                return s
+            end
+        end
     end
     return (STATE.lang == "zh") and ci.zh or ci.en
 end
@@ -440,29 +447,27 @@ local function giveCard(cardInfo)
     end
     local da = StaticFindObject(cardInfo.path)
     if not da or not da:IsValid() then
-        safe(function() LoadAsset(cardInfo.path) end)
-        da = StaticFindObject(cardInfo.path)
-    end
-    if not da or not da:IsValid() then
         setToast(L("cardLoadFail") .. getCardLabel(cardInfo))
         return
     end
 
-    local cardName = safe(function() return da.ItemName:ToString() end) or getCardLabel(cardInfo)
+    local cardName = getCardLabel(cardInfo)
+    local beforeN = safe(function() return pp.CurrentSkillItems:GetArrayNum() end) or 0
     pp:AddCurrentSkillItemAllowOverLimit(da)
+    local afterN = safe(function() return pp.CurrentSkillItems:GetArrayNum() end) or 0
 
-    -- 立即同步手牌 UI
-    safe(function()
-        local mg = getMainGame()
-        local dir = mg and mg.MainGameDirector or nil
-        local hw = dir and dir:IsValid() and dir.HandCardsWidget or nil
-        if hw and hw:IsValid() then
-            local items = pp:GetCurrentSkillItems()
-            if items then
-                hw:SyncHandCards(items)
+    -- 立即将新卡加入当前手牌界面（使用单对象参数 Add Card，避免 TArray 传参崩溃）
+    if afterN > beforeN then
+        safe(function()
+            local newItem = pp.CurrentSkillItems[afterN]
+            local mg = getMainGame()
+            local dir = mg and mg.MainGameDirector or nil
+            local hw = dir and dir:IsValid() and dir.HandCardsWidget or nil
+            if newItem and newItem:IsValid() and hw and hw:IsValid() and hw:IsInViewport() and not hw.bDiscardMode then
+                hw["Add Card"](hw, newItem)
             end
-        end
-    end)
+        end)
+    end
 
     setToast(L("cardAdded") .. cardName)
 end
