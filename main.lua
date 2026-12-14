@@ -21,6 +21,9 @@ end
 if _G.__PG_CHEAT_OLD then
     local old = _G.__PG_CHEAT_OLD
     old.dead = true
+    if old.loopHandle then
+        pcall(CancelDelayedAction, old.loopHandle)
+    end
     ExecuteInGameThread(function()
         safe(function() if old.menuWidget and old.menuWidget:IsValid() then old.menuWidget:RemoveFromParent() end end)
         safe(function() if old.xrayWidget and old.xrayWidget:IsValid() then old.xrayWidget:RemoveFromParent() end end)
@@ -121,6 +124,12 @@ local STATE = {
 
     -- 防呕吐锁内部状态
     clampGuard = false,
+    loopHandle = nil,
+    cachedMG = nil,
+    cachedPP = nil,
+    lastStatusStr = nil,
+    lastCupsStr = nil,
+    lastCupsVisible = nil,
 
     -- UI 引用
     menuWidget = nil,
@@ -238,14 +247,24 @@ end
 -- 游戏对象辅助函数
 -- ============================================================
 local function getMainGame()
+    if STATE.cachedMG and STATE.cachedMG:IsValid() then return STATE.cachedMG end
     local mg = FindFirstOf("BCS_MainGameSubsystem")
-    if mg and mg:IsValid() then return mg end
+    if mg and mg:IsValid() then
+        STATE.cachedMG = mg
+        return mg
+    end
+    STATE.cachedMG = nil
     return nil
 end
 
 local function getProgress()
+    if STATE.cachedPP and STATE.cachedPP:IsValid() then return STATE.cachedPP end
     local pp = FindFirstOf("BCS_PlayerProgressSubsystem")
-    if pp and pp:IsValid() then return pp end
+    if pp and pp:IsValid() then
+        STATE.cachedPP = pp
+        return pp
+    end
+    STATE.cachedPP = nil
     return nil
 end
 
@@ -559,16 +578,32 @@ local function ensureXrayTag(idx)
     slot:SetAutoSize(true)
     slot:SetAlignment({ X = 0.5, Y = 1.0 })
 
-    local tag = { border = border, text = tb, slot = slot }
+    local tag = { border = border, text = tb, slot = slot, lastLabel = nil, lastColor = nil, lastX = nil, lastY = nil, visible = false }
     STATE.xrayTags[idx] = tag
     return tag
 end
 
 local function hideAllXrayTags()
     for _, tag in ipairs(STATE.xrayTags) do
-        if tag.border and tag.border:IsValid() then
+        if tag.visible and tag.border and tag.border:IsValid() then
             tag.border:SetVisibility(1) -- Collapsed
+            tag.visible = false
         end
+    end
+end
+
+local function setTextCached(tb, str, cacheKey)
+    if not tb or not tb:IsValid() then return end
+    if STATE[cacheKey] ~= str then
+        STATE[cacheKey] = str
+        tb:SetText(FText(str))
+    end
+end
+
+local function setCupsVisible(vis)
+    if STATE.lastCupsVisible ~= vis and STATE.cupsText and STATE.cupsText:IsValid() then
+        STATE.lastCupsVisible = vis
+        STATE.cupsText:SetVisibility(vis)
     end
 end
 
@@ -585,15 +620,17 @@ updateXrayAndStatus = function()
     if STATE.menuOpen and STATE.statusText and STATE.statusText:IsValid() then
         local pp = getProgress()
         local coins = pp and safe(function() return pp.CurrentCoins end) or nil
+        local str
         if pst and bst then
             local overkillTag = safe(function() return mg:IsFamOverkill() end) and L("overkillTag") or ""
-            STATE.statusText:SetText(FText(string.format(L("statusFmt"),
-                pst.AlcoholCurrent, pst.AlcoholMax, bst.AlcoholCurrent, bst.AlcoholMax, overkillTag, coins or 0)))
+            str = string.format(L("statusFmt"),
+                pst.AlcoholCurrent, pst.AlcoholMax, bst.AlcoholCurrent, bst.AlcoholMax, overkillTag, coins or 0)
         elseif coins ~= nil then
-            STATE.statusText:SetText(FText(string.format(L("waitingCoinsFmt"), coins)))
+            str = string.format(L("waitingCoinsFmt"), coins)
         else
-            STATE.statusText:SetText(FText(L("waiting")))
+            str = L("waiting")
         end
+        setTextCached(STATE.statusText, str, "lastStatusStr")
     end
 
     if STATE.famNormalClamp and bst and bst.AlcoholCurrent == 0 then
@@ -602,27 +639,23 @@ updateXrayAndStatus = function()
 
     if not STATE.xrayEnabled then
         hideAllXrayTags()
-        if STATE.cupsText and STATE.cupsText:IsValid() then
-            STATE.cupsText:SetVisibility(1)
-        end
+        setCupsVisible(1)
         return
     end
 
     local gph = mg and mg.GlassPlacementHandler or nil
     if not gph or not gph:IsValid() then
         hideAllXrayTags()
-        if STATE.cupsText and STATE.cupsText:IsValid() then
-            STATE.cupsText:SetVisibility(1)
-        end
+        setCupsVisible(1)
         return
     end
 
     local n = gph.GlassesOnBoard:GetArrayNum()
     if n <= 0 then
         hideAllXrayTags()
-        if STATE.menuOpen and STATE.cupsText and STATE.cupsText:IsValid() then
-            STATE.cupsText:SetText(FText(L("cupsNone")))
-            STATE.cupsText:SetVisibility(0)
+        if STATE.menuOpen then
+            setTextCached(STATE.cupsText, L("cupsNone"), "lastCupsStr")
+            setCupsVisible(0)
         end
         return
     end
@@ -681,28 +714,46 @@ updateXrayAndStatus = function()
             used = used + 1
             local tag = ensureXrayTag(used)
             local label = (info.name ~= "") and (degStr .. " " .. info.name) or degStr
-            tag.text:SetText(FText(label))
-            if info.eff >= 5 then
-                tag.text:SetColorAndOpacity({ SpecifiedColor = { R = 1.0, G = 0.35, B = 0.35, A = 1.0 }, ColorUseRule = 0 })
-            elseif info.eff <= 0 then
-                tag.text:SetColorAndOpacity(COL.textGreen)
-            else
-                tag.text:SetColorAndOpacity(COL.textGold)
+            if tag.lastLabel ~= label then
+                tag.lastLabel = label
+                tag.text:SetText(FText(label))
             end
-            tag.slot:SetPosition({ X = info.x, Y = info.y })
-            tag.border:SetVisibility(0)
+            local colorKey = (info.eff >= 5) and "red" or ((info.eff <= 0) and "green" or "gold")
+            if tag.lastColor ~= colorKey then
+                tag.lastColor = colorKey
+                if colorKey == "red" then
+                    tag.text:SetColorAndOpacity({ SpecifiedColor = { R = 1.0, G = 0.35, B = 0.35, A = 1.0 }, ColorUseRule = 0 })
+                elseif colorKey == "green" then
+                    tag.text:SetColorAndOpacity(COL.textGreen)
+                else
+                    tag.text:SetColorAndOpacity(COL.textGold)
+                end
+            end
+            local rx = math.floor(info.x + 0.5)
+            local ry = math.floor(info.y + 0.5)
+            if tag.lastX ~= rx or tag.lastY ~= ry then
+                tag.lastX = rx
+                tag.lastY = ry
+                tag.slot:SetPosition({ X = info.x, Y = info.y })
+            end
+            if not tag.visible then
+                tag.border:SetVisibility(0)
+                tag.visible = true
+            end
         end
     end
 
     for k = used + 1, #STATE.xrayTags do
-        if STATE.xrayTags[k].border and STATE.xrayTags[k].border:IsValid() then
-            STATE.xrayTags[k].border:SetVisibility(1)
+        local tag = STATE.xrayTags[k]
+        if tag.visible and tag.border and tag.border:IsValid() then
+            tag.border:SetVisibility(1)
+            tag.visible = false
         end
     end
 
-    if STATE.menuOpen and STATE.cupsText and STATE.cupsText:IsValid() then
-        STATE.cupsText:SetText(FText(L("cupsPrefix") .. table.concat(summaryParts, "  ")))
-        STATE.cupsText:SetVisibility(0)
+    if STATE.menuOpen then
+        setTextCached(STATE.cupsText, L("cupsPrefix") .. table.concat(summaryParts, "  "), "lastCupsStr")
+        setCupsVisible(0)
     end
 end
 
@@ -740,7 +791,7 @@ local function buildMenu()
     STATE.buttons = {}
     STATE.cardButtonRefs = {}
 
-    local function addButton(parent, label, bgColor, fontSize, onClick, isHoriz, fillRule)
+    local function addButton(parent, label, bgColor, fontSize, onClick, isHoriz, fillRule, group)
         local btn = newW("Button")
         btn:SetBackgroundColor(bgColor or COL.btnAction)
         local tb = newW("TextBlock")
@@ -757,7 +808,7 @@ local function buildMenu()
             slot = parent:AddChildToVerticalBox(btn)
             safe(function() slot:SetPadding({ Left = 0, Top = 3, Right = 0, Bottom = 3 }) end)
         end
-        STATE.buttons[#STATE.buttons + 1] = { btn = btn, was = false, onClick = onClick }
+        STATE.buttons[#STATE.buttons + 1] = { btn = btn, was = false, onClick = onClick, group = group or "main" }
         return btn, tb
     end
 
@@ -868,7 +919,7 @@ local function buildMenu()
         for j = 0, 1 do
             local ci = ACTIVE_CARDS[i + j]
             if ci then
-                local _, ctb = addButton(row, getCardLabel(ci), COL.btnCard, 12, function() giveCard(ci) end, true)
+                local _, ctb = addButton(row, getCardLabel(ci), COL.btnCard, 12, function() giveCard(ci) end, true, true, "cards")
                 STATE.cardButtonRefs[#STATE.cardButtonRefs + 1] = { tb = ctb, ci = ci }
             end
         end
@@ -882,7 +933,7 @@ local function buildMenu()
         if STATE.specialToggleText and STATE.specialToggleText:IsValid() then
             STATE.specialToggleText:SetText(FText(STATE.showSpecialCards and L("specialExpanded") or L("specialCollapsed")))
         end
-    end, false)
+    end, false, true, "cards")
     STATE.specialToggleText = spToggleTxt
 
     local spPanel = newW("VerticalBox")
@@ -896,7 +947,7 @@ local function buildMenu()
         for j = 0, 1 do
             local ci = SPECIAL_CARDS[i + j]
             if ci then
-                local _, ctb = addButton(row, getCardLabel(ci), COL.btnSpecial, 11, function() giveCard(ci) end, true)
+                local _, ctb = addButton(row, getCardLabel(ci), COL.btnSpecial, 11, function() giveCard(ci) end, true, true, "special")
                 STATE.cardButtonRefs[#STATE.cardButtonRefs + 1] = { tb = ctb, ci = ci }
             end
         end
@@ -905,6 +956,9 @@ local function buildMenu()
     STATE.toastText = addLabel(vb, "", 12, COL.textGreen, 4)
     STATE.toastText:SetVisibility(1)
 
+    STATE.lastStatusStr = nil
+    STATE.lastCupsStr = nil
+    STATE.lastCupsVisible = nil
     w:AddToViewport(9999)
     STATE.menuWidget = w
     return true
@@ -1083,48 +1137,64 @@ RegisterKeyBind(Key.F1, function()
 end)
 
 -- ============================================================
--- 主循环：检测按钮点击 + 刷新透视与状态
+-- 主循环：在游戏线程定时轮询可见按钮 + 仅在变化时刷新文本
 -- ============================================================
 local tickCount = 0
-LoopAsync(25, function()
-    if STATE.dead then return true end
+local function onLoopTick()
+    if STATE.dead then
+        if STATE.loopHandle then pcall(CancelDelayedAction, STATE.loopHandle) end
+        return
+    end
     tickCount = tickCount + 1
     local needBtnPoll = STATE.menuOpen
-    local needStatus = (tickCount % 4 == 0) and (STATE.menuOpen or STATE.xrayEnabled)
+    local needStatus = (tickCount % 5 == 0) and (STATE.menuOpen or STATE.xrayEnabled)
     if not needBtnPoll and not needStatus then
-        return false
+        return
     end
 
-    ExecuteInGameThread(function()
-        if STATE.dead then return end
-        if STATE.menuOpen and STATE.menuWidget and not STATE.menuWidget:IsValid() then
-            STATE.menuWidget = nil
-            STATE.buttons = {}
-            setMenuVisible(true)
-            return
-        end
+    if STATE.menuOpen and STATE.menuWidget and (not STATE.menuWidget:IsValid() or not STATE.menuWidget:IsInViewport()) then
+        STATE.menuWidget = nil
+        STATE.buttons = {}
+        setMenuVisible(true)
+        return
+    end
 
-        if needBtnPoll then
-            for _, item in ipairs(STATE.buttons) do
-                if item.btn and item.btn:IsValid() then
-                    local pressed = item.btn:IsPressed()
-                    if pressed and not item.was then
-                        local ok, err = pcall(item.onClick)
-                        if not ok then
-                            log("button error: " .. tostring(err))
-                            setToast(L("btnErr"))
-                        end
+    if needBtnPoll then
+        for _, item in ipairs(STATE.buttons) do
+            local visible = (item.group == "main")
+                or (item.group == "cards" and STATE.cardsExpanded)
+                or (item.group == "special" and STATE.cardsExpanded and STATE.showSpecialCards)
+            if visible and item.btn and item.btn:IsValid() then
+                local pressed = item.btn:IsPressed()
+                if pressed and not item.was then
+                    local ok, err = pcall(item.onClick)
+                    if not ok then
+                        log("button error: " .. tostring(err))
+                        setToast(L("btnErr"))
                     end
-                    item.was = pressed
                 end
+                item.was = pressed
+            else
+                item.was = false
             end
         end
+    end
 
-        if needStatus then
-            safe(updateXrayAndStatus)
+    if needStatus then
+        safe(updateXrayAndStatus)
+    end
+end
+
+if LoopInGameThreadWithDelay then
+    STATE.loopHandle = LoopInGameThreadWithDelay(50, onLoopTick)
+else
+    LoopAsync(50, function()
+        if STATE.dead then return true end
+        if STATE.menuOpen or STATE.xrayEnabled then
+            ExecuteInGameThread(onLoopTick)
         end
+        return false
     end)
-    return false
-end)
+end
 
 log("loaded (bilingual CN/EN)! Press F1 in game to toggle cheat menu.")
